@@ -109,14 +109,19 @@ class GateRunTests(unittest.TestCase):
 class SpecFileTests(unittest.TestCase):
     """The shipped specs must stay valid: a broken template is a broken start."""
 
-    def test_every_shipped_spec_lints_or_names_its_own_gap(self):
+    def test_every_shipped_spec_has_a_sound_gate(self):
         for path in sorted((ROOT / "specs").glob("*.json")):
             with self.subTest(spec=path.name):
                 data = loom.load_spec(path)
                 errors, _ = loom.lint(data)
-                # A spec may legitimately be a template awaiting its workdir;
-                # a gate error never is, because that is the invariant.
-                gate_errors = [e for e in errors if "gate" in e.lower()]
+                # Match the error message, not the word "gate": the first version
+                # of this test used `"gate" in e` and flagged a workdir path
+                # containing "…-gates" as a gate error. A substring test that
+                # catches its own fixture is the defect this repo exists to
+                # refuse, so it is checked positively against the message prefix.
+                gate_errors = [e for e in errors
+                               if e.startswith("gate ") or e.startswith("no gates")
+                               or "can never fail" in e]
                 self.assertEqual(gate_errors, [], f"{path.name}: {gate_errors}")
 
     def test_templates_each_have_a_gate_key(self):

@@ -41,12 +41,16 @@ jobs:
       - name: Every shipped spec has a real gate
         run: |
           for spec in specs/*.json; do
-            ./loom lint "$spec" >/dev/null || {
-              # Templates awaiting a workdir may fail on that alone; a gate error
-              # is never acceptable.
-              if ./loom lint "$spec" 2>&1 | grep -qi 'gate'; then
+            if ./loom lint "$spec" >/dev/null 2>&1; then
+              echo "ok    $spec"
+            else
+              # A missing workdir is a per-node fact and may fail on CI; a gate
+              # error never is. Match the message, not the word "gate" — a
+              # workdir path containing "-gates" is not a gate error.
+              if ./loom lint "$spec" 2>&1 | grep -qE 'can never fail|no gates defined|^error: +gate '; then
                 echo "FAIL: $spec has a gate problem"; ./loom lint "$spec"; exit 1
               fi
-            }
+              echo "skip  $spec (per-node workdir)"
+            fi
           done
           echo "PASS: all shipped specs have usable gates"
