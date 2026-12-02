@@ -1,5 +1,17 @@
 name: CI
 
+# STATUS 2026-12-02: this workflow cannot run. This repo is private, so Actions
+# consumes paid minutes; the account's payment has failed and the job is refused
+# before it starts ("The job was not started because recent account payments have
+# failed or your spending limit needs to be increased"). physis-replant's CI runs
+# because that repo is public.
+#
+# It is kept, not deleted: the steps are the local gate, and they pass when run
+# by hand (`python3 -m py_compile loom && python3 tests/test_loom.py`). Making the
+# repo public, or fixing billing, turns it on with no edits. Until then, treat
+# "CI" here as NOT RUN, not as passing — a red badge that nobody has looked at is
+# the same failure this repo exists to refuse.
+
 on: [push, pull_request]
 
 jobs:

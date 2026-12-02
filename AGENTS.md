@@ -3,6 +3,21 @@
 A gated agent-loop runner. python3 stdlib only, because it has to run on every
 node including the Pi.
 
+## Gates
+
+```bash
+python3 -m py_compile loom && python3 tests/test_loom.py   # 10 tests, ~8ms
+./loom lint specs/replant-gate-green.loom.json             # refuse a spec that cannot verify itself
+./loom gates specs/replant-gate-green.loom.json            # run the gates, no model
+```
+
+`.github/workflows/ci.yml` runs the same steps, but **it does not currently run**:
+the repo is private, Actions consumes paid minutes, and the account's payment has
+failed, so the job is refused before it starts. The file is kept because it is the
+local gate verbatim; making the repo public or fixing billing enables it with no
+edits. Until then CI status here means NOT RUN — do not read a red badge as a
+failing change, and do not read "no checks" as green.
+
 ## Saving work
 
 This repo is under the fleet storage policy (`~/.config/agents/SYNC.md`): work is
