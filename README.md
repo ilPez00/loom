@@ -203,6 +203,10 @@ own definition of green. Run `loom gates specs/replant-gate-green.loom.json`
 before `loom run`: it is the human's check that the gate still passes untouched,
 and it is what tells you the loop would have nothing to do.
 
+Not every shipped spec is usable on every node: workdirs are per-node facts, and
+three of the four currently point at paths that moved or at a retired tree. Which
+ones, and why they are not silently repointed: [`specs/README.md`](specs/README.md).
+
 The per-iteration prompt and output files are the point of the run directory:
 when a loop fails, the question is always "what did it actually see", and
 guessing at that is how you tune a prompt for three hours in the wrong

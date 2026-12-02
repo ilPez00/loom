@@ -1,0 +1,40 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # `loom` imports only the stdlib, but pin the version the tests run on
+          # so a passing run here means something specific.
+          python-version: "3.12"
+      - name: CLI compiles
+        run: python3 -m py_compile loom
+      - name: Tests (lint refusals, gate reporting, shipped specs)
+        run: python3 tests/test_loom.py
+      - name: The loop refuses a spec that cannot verify itself
+        # The invariant this repo is about. If this ever exits 0 on a gate that
+        # cannot fail, loom is decoration.
+        run: |
+          printf '%s' '{"name":"no-gates","workdir":"/tmp","engine":"dry","unattended":true,
+            "task":"a task long enough to not warn about length","gates":[]}' > /tmp/bad.json
+          if ./loom lint /tmp/bad.json; then
+            echo "FAIL: lint accepted a spec with no gates"; exit 1
+          fi
+          echo "PASS: lint refused a gate-less spec"
+      - name: Every shipped spec has a real gate
+        run: |
+          for spec in specs/*.json; do
+            ./loom lint "$spec" >/dev/null || {
+              # Templates awaiting a workdir may fail on that alone; a gate error
+              # is never acceptable.
+              if ./loom lint "$spec" 2>&1 | grep -qi 'gate'; then
+                echo "FAIL: $spec has a gate problem"; ./loom lint "$spec"; exit 1
+              fi
+            }
+          done
+          echo "PASS: all shipped specs have usable gates"
