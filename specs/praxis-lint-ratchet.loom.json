@@ -1,5 +1,5 @@
 {
-  "_description": "Chip away at praxis's 2164 eslint warnings. Ratcheted, so it can only improve. Safe to run overnight on free local compute, forever.",
+  "_description": "Reduce eslint warnings on praxis_webapp under a ratchet. RETARGET BEFORE USE: workdir pointed at ~/Praxis/praxis_webapp, which does not exist on every node. Do NOT point it at ~/praxis_webapp on pansa \u2014 that clone holds the real .env files. Use a dev clone.",
   "name": "praxis-lint-ratchet",
   "workdir": "/home/gio/Praxis/praxis_webapp",
   "engine": "opencode",
@@ -10,6 +10,11 @@
     "CLAUDE.md"
   ],
   "gates": [
+    {
+      "name": "refuse-secrets-clone",
+      "cmd": "test ! -e .env || { echo 'REFUSING: this clone holds a real .env; point workdir at a dev clone instead'; exit 1; }",
+      "timeout_sec": 30
+    },
     {
       "name": "typecheck",
       "cmd": "npm run typecheck",
