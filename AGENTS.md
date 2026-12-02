@@ -11,12 +11,14 @@ python3 -m py_compile loom && python3 tests/test_loom.py   # 10 tests, ~8ms
 ./loom gates specs/replant-gate-green.loom.json            # run the gates, no model
 ```
 
-`.github/workflows/ci.yml` runs the same steps, but **it does not currently run**:
-the repo is private, Actions consumes paid minutes, and the account's payment has
-failed, so the job is refused before it starts. The file is kept because it is the
-local gate verbatim; making the repo public or fixing billing enables it with no
-edits. Until then CI status here means NOT RUN — do not read a red badge as a
-failing change, and do not read "no checks" as green.
+`.github/workflows/ci.yml` runs the same steps on every push, plus an end-to-end
+check that a gate-less spec is refused. Measured green 2026-12-02 in 5s.
+
+That workflow was dead for an hour and the reason is worth keeping: this repo was
+created private, private repos consume paid Actions minutes, and the account's
+payment had failed — the job was refused before it started. It runs now because
+the repo is public. If it is ever made private again, expect the same refusal
+and do not read a red badge as a failing change.
 
 ## Saving work
 
