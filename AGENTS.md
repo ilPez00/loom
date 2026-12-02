@@ -3,6 +3,19 @@
 A gated agent-loop runner. python3 stdlib only, because it has to run on every
 node including the Pi.
 
+## Saving work
+
+This repo is under the fleet storage policy (`~/.config/agents/SYNC.md`): work is
+saved when it is (1) committed here, (2) pushed to `origin`
+(`github.com/ilPez00/loom`, private), and (3) present as a `git bundle` on a
+storage tier. `fleet-sync` does all three; run it at the end of a session that
+touched files.
+
+The tree was untracked until 2026-12-02 — 1.1M with no repository, invisible to
+fleet-sync, which silently skipped it. Stale `.git` directories inside
+`bench/tasks/*` were removed at the same time; see that commit for why.
+
+
 ## The one invariant
 
 **A loop with no verification gate is a random text generator with a budget.**
