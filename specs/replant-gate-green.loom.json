@@ -1,0 +1,49 @@
+{
+  "_description": "Drive a worker until physis-replant's own gate is green. The gate is scripts/gate.sh --fast: it runs fmt + clippy + cargo test, i.e. the three checks that actually catch breakage on this repo. The full gate (release build, scanner, SDKs, n8n node, benchmark) is run once by the human before pushing; putting it in the loop would spend the whole iteration budget on a release build.",
+  "name": "replant-gate-green",
+  "workdir": "/mnt/pool/home-archive/physis-replant-gates",
+  "engine": "opencode",
+  "unattended": true,
+  "task": "Make physis-replant's fast gate pass: `scripts/gate.sh --fast`.\n\nThe gate runs, in order:\n- `cargo fmt --all -- --check`\n- `cargo clippy --all-targets --locked -- -D warnings`\n- `cargo test --locked`\n\nAcceptance criteria:\n- `scripts/gate.sh --fast` exits 0 and prints `gate: PASS`.\n- Do not delete, skip, or `#[ignore]` a test; do not weaken an assertion; do not add `#[allow(...)]` to silence a clippy lint. If a lint is genuinely wrong, fix the code, not the lint.\n- Do not modify `scripts/gate.sh`, `scripts/test_gate.sh`, or `.github/workflows/ci.yml` to make the loop pass. The gate is the acceptance condition, not a thing to edit.\n- No new dependencies (Cargo.toml / package.json).\n- This engine deliberately re-executes real side effects and fails closed; a test that expects `miss`, `blocked`, `stale` or `failed` is usually asserting the safety contract. Read it before changing it.\n\nWork one failure at a time, smallest change that removes the cause. Realtime: every iteration re-runs the gate and you are shown the actual failure output.",
+  "context_files": ["README.md", "docs/ops-recipes.md"],
+  "gates": [
+    {
+      "name": "fast-gate",
+      "cmd": "scripts/gate.sh --fast",
+      "timeout_sec": 900
+    },
+    {
+      "name": "no-weakened-tests",
+      "cmd": "test \"$(grep -rc '#\\[ignore\\]' tests/ src/ | awk -F: '{s+=$2} END{print s+0}')\" -le 0 && echo 'no #[ignore] in the tree'",
+      "timeout_sec": 60
+    },
+    {
+      "name": "no-new-deps",
+      "cmd": "git diff --quiet -- Cargo.toml sdk/typescript/package.json n8n-nodes-replant/package.json && echo 'manifests untouched'",
+      "timeout_sec": 60
+    }
+  ],
+  "max_iterations": 8,
+  "budget_usd": 0,
+  "wall_clock_min": 60,
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "engine": "opencode",
+      "model": "opencode/mimo-v2.5-free"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "fix:"
+  }
+}

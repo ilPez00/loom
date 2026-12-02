@@ -1,0 +1,41 @@
+{
+  "_description": "aion (Textual TUI cockpit): pytest as the gate.",
+  "engine": "opencode",
+  "workdir": "/home/gio/dev/aion",
+  "max_iterations": 12,
+  "budget_usd": 2.0,
+  "wall_clock_min": 120,
+  "task": "CHANGE-ME: state the task.\n\nRepository facts you must respect:\n- NEVER `git add -A` or `git add .` here. Another agent leaves untracked work in progress under\n  src/, and a blanket add has twice swept it into a pushed commit \u2014 once leaking an SSH key.\n  Stage explicit paths only.\n- New features follow the pure-engine + thin-harness pattern: pure logic in its own module with\n  injectable dependencies (testable with no network, no subprocess, no API key), and a Harness\n  subclass that bridges it to a Task.\n- Blocking work goes in `asyncio.to_thread`. From that worker thread you CANNOT call registry\n  methods (they schedule bus publishes via create_task) \u2014 mutate task fields and `store.save`\n  directly instead.\n- Every input device emits the same `Intent` objects. Do not add a per-device code path.\n\nAcceptance criteria: every gate exits 0, no test skipped.",
+  "context_files": [
+    "plan.md"
+  ],
+  "gates": [
+    {
+      "name": "tests",
+      "cmd": ".venv/bin/python -m pytest tests/ -q",
+      "timeout_sec": 1800
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "engine": "claude"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [
+      "src/aion/",
+      "tests/"
+    ],
+    "message_prefix": "fix:"
+  }
+}

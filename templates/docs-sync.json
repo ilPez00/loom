@@ -1,0 +1,32 @@
+{
+  "_description": "Make documentation match what the code actually does.",
+  "engine": "opencode",
+  "workdir": "CHANGE-ME",
+  "max_iterations": 10,
+  "budget_usd": 1.0,
+  "wall_clock_min": 60,
+  "task": "The documentation in this repository has drifted from the code. Correct the docs, not the code.\n\nAcceptance criteria:\n- Every command, flag, endpoint, path and environment variable named in the docs exists in the code.\n- Every code example runs as written.\n- Where the doc described something that no longer exists, say what replaced it \u2014 do not just\n  delete the paragraph. A reader arriving with the old name needs to find the new one.\n- Do not add aspirational documentation for things that are not implemented. If a feature is\n  planned but absent, label it explicitly as not implemented.",
+  "gates": [
+    {
+      "name": "links",
+      "cmd": "CHANGE-ME-link-check-or-true-command"
+    },
+    {
+      "name": "tests",
+      "cmd": "CHANGE-ME-test-command"
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "docs:"
+  }
+}

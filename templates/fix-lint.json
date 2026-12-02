@@ -1,0 +1,40 @@
+{
+  "_description": "Clear lint/typecheck errors mechanically, no behaviour change.",
+  "engine": "opencode",
+  "workdir": "CHANGE-ME",
+  "max_iterations": 15,
+  "budget_usd": 1.0,
+  "wall_clock_min": 60,
+  "task": "Clear every lint and type error in this repository.\n\nAcceptance criteria:\n- Every gate command exits 0.\n- Behaviour is unchanged. This is a mechanical cleanup.\n- Do NOT silence errors with blanket ignores, `# type: ignore`, `any`, `eslint-disable`,\n  or `#[allow(...)]`. Fix the cause. A suppression is acceptable only where the tool is\n  provably wrong, and then it must carry a one-line comment saying so.\n- The test gate must stay green throughout \u2014 a lint fix that breaks a test is a regression.",
+  "gates": [
+    {
+      "name": "lint",
+      "cmd": "CHANGE-ME-lint-command",
+      "timeout_sec": 600
+    },
+    {
+      "name": "tests",
+      "cmd": "CHANGE-ME-test-command",
+      "timeout_sec": 900
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 5,
+      "engine": "claude"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "style:"
+  }
+}

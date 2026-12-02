@@ -1,0 +1,55 @@
+{
+  "_description": "Get `cargo clippy --all-targets -- -D warnings` back to green on physis-pro. Currently RED with 9 warnings (measured 2026-09-01).",
+  "name": "physis-clippy-green",
+  "workdir": "/home/gio/dev/physis-pro",
+  "engine": "opencode",
+  "model": "ollama_local/qwen2.5:7b-instruct-q4_K_M",
+  "unattended": true,
+  "task": "`cargo clippy --all-targets -- -D warnings` is failing on this repository. CI runs exactly that command, so every one of these warnings is a build failure. Fix them.\n\nThere are 9, all mechanical, and most have a machine-applicable suggestion:\n  - 2x very complex type used - factor into a `type` definition\n  - 2x used `assert_eq!` with a literal bool  (use `assert!` / `assert!(!...)`)\n  - 1x you seem to want to iterate on a map's keys\n  - 1x useless use of `format!`\n  - 1x unnecessary use of `clone` to create a slice from a reference\n  - 1x this can be `std::io::Error::other(_)`\n  - 1x redundant reference in a `format!` argument\n  - 1x length comparison to zero  (use `.is_empty()`)\n\nLocations: src/routes.rs:123, src/tree.rs:323, src/tree.rs:386, src/tree.rs:391, src/web/search.rs:142, src/web/search.rs:143, src/web/mod.rs:3892, src/operational.rs:444, tests/http_surface.rs:4189, tests/http_surface.rs:5318.\n\nAcceptance criteria:\n- Both gates exit 0.\n- Do NOT silence anything with `#[allow(...)]`. Fix the cause. Clippy is right here;\n  every one of these has a correct mechanical rewrite.\n- Behaviour must not change. This is a cleanup, not a refactor.\n- Do not touch any test's assertions. Rewriting `assert_eq!(x, true)` as `assert!(x)`\n  is required and is not a change to what is asserted; anything beyond that is.\n\nRepository rules that are load-bearing here:\n- Comments in this codebase record the failure that motivated the code. Preserve them.\n  If you change the code a comment describes, update the comment to describe the NEW\n  reason - never delete it.\n- `cargo clippy --fix --lib -p physis_pro` and `--fix --test http_surface` can apply\n  several of these automatically. Using them is encouraged; verify the result compiles.",
+  "context_files": [
+    "AGENTS.md"
+  ],
+  "gates": [
+    {
+      "name": "check",
+      "cmd": "cargo check --all-targets",
+      "timeout_sec": 900
+    },
+    {
+      "name": "clippy",
+      "cmd": "cargo clippy --all-targets -- -D warnings",
+      "timeout_sec": 900
+    }
+  ],
+  "max_iterations": 12,
+  "budget_usd": 0,
+  "wall_clock_min": 90,
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "model": "ollama_local/coder-heretic:latest"
+    },
+    {
+      "after_failures": 8,
+      "engine": "claude",
+      "model": "claude-sonnet-5"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [
+      "src/",
+      "tests/"
+    ],
+    "message_prefix": "style(clippy):"
+  },
+  "remember": true
+}

@@ -1,0 +1,11 @@
+# Generated artifacts — not source.
+__pycache__/
+*.pyc
+
+# physis observation/snapshot caches, written by the dev-loop (`just recall`).
+# 72K of binary-ish state; regenerated, machine-local.
+.physis-next/
+
+# Bench runs: dates, costs and per-task output. `bench/tasks/` IS source (the
+# fixtures the benchmark runs against) and is committed; results are output.
+bench/results/

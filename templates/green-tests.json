@@ -1,0 +1,37 @@
+{
+  "_description": "Make a failing test suite pass without weakening the tests.",
+  "engine": "opencode",
+  "model": "",
+  "workdir": "CHANGE-ME",
+  "max_iterations": 12,
+  "budget_usd": 1.5,
+  "wall_clock_min": 90,
+  "task": "The test suite in this repository is failing. Make it pass.\n\nAcceptance criteria:\n- Every gate command below exits 0.\n- No test is deleted, skipped, marked xfail, or given a longer timeout to make it pass.\n- No assertion is weakened. If an assertion is genuinely wrong, fix it and say why in the commit body.\n- Production code changes are preferred over test changes. If the test is right, the code is wrong.\n\nWork one failing test at a time. Do not refactor unrelated code.",
+  "gates": [
+    {
+      "name": "tests",
+      "cmd": "CHANGE-ME-test-command",
+      "timeout_sec": 900
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "engine": "claude",
+      "model": "claude-sonnet-5"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "fix:"
+  }
+}

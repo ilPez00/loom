@@ -1,0 +1,53 @@
+{
+  "_description": "physis-pro (Rust): task with cargo test + clippy -D warnings as gates.",
+  "engine": "opencode",
+  "workdir": "/home/gio/dev/physis-pro",
+  "max_iterations": 15,
+  "budget_usd": 4.0,
+  "wall_clock_min": 180,
+  "task": "CHANGE-ME: state the task.\n\nRepository facts you must respect (these are load-bearing, not style preferences):\n- Comments here record the failure that motivated the code. Preserve them. If you change the\n  code they describe, update the comment to describe the NEW reason, never delete it.\n- CI runs `clippy --all-targets -D warnings`. A warning is a build failure.\n- Nodes must be embedded with the SAME embedder that embeds queries, or cosine recall is\n  meaningless. Do not change the embedder selection or the fallback chain order.\n- Coherence is DERIVED (mean cosine to the 5 nearest neighbours, clamped >= 0). There is no\n  wire field for asserting it and negative values are unrepresentable. Do not add one.\n- Tenant-scoped handlers use `AppCtx::with_user(uid, |rt| ...)`; shared immutable infra stays\n  global in `SharedCtx`.\n\nAcceptance criteria: every gate exits 0, and no existing test is weakened or skipped.",
+  "context_files": [
+    "AGENTS.md",
+    "PLAN.md",
+    "docs/PROVENANCE.md"
+  ],
+  "gates": [
+    {
+      "name": "check",
+      "cmd": "cargo check --all-targets",
+      "timeout_sec": 1800
+    },
+    {
+      "name": "clippy",
+      "cmd": "cargo clippy --all-targets -- -D warnings",
+      "timeout_sec": 1800
+    },
+    {
+      "name": "tests",
+      "cmd": "cargo test",
+      "timeout_sec": 3600
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "engine": "claude",
+      "model": "claude-sonnet-5"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [
+      "src/"
+    ],
+    "message_prefix": "fix:"
+  }
+}

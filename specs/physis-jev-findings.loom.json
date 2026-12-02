@@ -1,0 +1,52 @@
+{
+  "_description": "Drive a worker until JEV stops flagging the same metric on src/decisions.rs. Each gate run performs a fresh JEV review (recorded into .physis), then asks the findings ratchet whether the metric is still stagnant. The JEV score is the signal; cargo is the hard floor.",
+  "name": "physis-jev-findings",
+  "workdir": "/home/gio/dev/physis-pro",
+  "engine": "opencode",
+  "model": "kilo/cohere/north-mini-code:free",
+  "unattended": true,
+  "task": "JEV (the jev-review quality oracle) has flagged src/decisions.rs repeatedly without the score improving. Make the flagged finding stop recurring.\n\nHow the loop works:\n- Gate `check` and gate `tests` are the hard floor: the code must compile and the decisions tests must pass.\n- Gate `jev-findings` runs a fresh JEV review of src/decisions.rs (recording it into .physis/jev), then runs the findings ratchet. It fails while a metric has recurred >= 3 times without improving.\n\nAcceptance criteria:\n- All gates exit 0.\n- Do not weaken or delete tests. Do not add #[allow(...)] to silence anything.\n- A score is a signal, not a target: do not add speculative abstraction or comments to move a number.\n- Prefer the smallest change that removes the real cause of the finding.\n- If a finding cannot be fixed without a real design change, instead compile it into a deterministic check (a unit test that fails on the defect) and say so — the ratchet accepts that as resolution only if the score also improves; otherwise explain in your final message and stop.\n\nRepository rules:\n- Comments record the failure that motivated the code. Preserve them; update the wording if you change what they describe.\n- Match existing style: //! module docs, inline #[cfg(test)] tests, pure functions, no new dependencies.\n- Do not touch unrelated working-tree changes from other agents.",
+  "context_files": [
+    "AGENTS.md"
+  ],
+  "gates": [
+    {
+      "name": "check",
+      "cmd": "cargo check -p physis_pro --lib",
+      "timeout_sec": 600
+    },
+    {
+      "name": "tests",
+      "cmd": "cargo test -p physis_pro --lib decisions",
+      "timeout_sec": 600
+    },
+    {
+      "name": "jev-findings",
+      "cmd": "node /home/gio/dev/jev-review/scripts/review.mjs --path src/decisions.rs --store .physis/jev --record --context 'physis-pro Rust edition 2021 workspace; gate: cargo check, clippy -D warnings, cargo test; prefer pure functions and existing types; no new dependencies; comments record the failure that motivated the code' && bash /home/gio/dev/loom/gates/jev-findings.sh --root . --min 3 --file src/decisions.rs",
+      "timeout_sec": 300
+    }
+  ],
+  "max_iterations": 6,
+  "budget_usd": 0,
+  "wall_clock_min": 45,
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 3,
+      "engine": "opencode",
+      "model": "opencode/mimo-v2.5-free"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "fix:"
+  }
+}

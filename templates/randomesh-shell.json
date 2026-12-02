@@ -1,0 +1,40 @@
+{
+  "_description": "randomesh (bash fleet tooling): shellcheck + syntax + smoke as gates.",
+  "engine": "opencode",
+  "workdir": "/home/gio/dev/randomesh",
+  "max_iterations": 10,
+  "budget_usd": 1.0,
+  "wall_clock_min": 60,
+  "task": "CHANGE-ME: state the task.\n\nRepository facts you must respect:\n- Every script must be safe to run twice. The reconcile loop calls them on a timer.\n- Never bind a service to 0.0.0.0. These services have no authentication; a wildcard bind hands\n  them to every device on whatever LAN or hotspot the node is attached to. Bind the node's\n  Tailscale address and refuse to start if it has none.\n- Nothing may delete data. Unmount, stop, and skip are acceptable; rm is not.\n- CONFIG.md is the single source of truth; fleet.json is generated from it by\n  scripts/fleet/export-config.sh. Never hand-edit fleet.json.\n\nAcceptance criteria: every gate exits 0.",
+  "context_files": [
+    "CONFIG.md",
+    "README.md"
+  ],
+  "gates": [
+    {
+      "name": "syntax",
+      "cmd": "for f in $(git ls-files '*.sh' bin/mesh); do bash -n \"$f\" || exit 1; done"
+    },
+    {
+      "name": "config-exports",
+      "cmd": "bash scripts/fleet/export-config.sh /dev/stdout >/dev/null"
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "commit": {
+    "enabled": false,
+    "paths": [
+      "scripts/",
+      "bin/",
+      "tools/"
+    ],
+    "message_prefix": "fix:"
+  }
+}

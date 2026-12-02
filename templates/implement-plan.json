@@ -1,0 +1,38 @@
+{
+  "_description": "Implement a feature already specified in a plan/design doc.",
+  "engine": "claude",
+  "workdir": "CHANGE-ME",
+  "max_iterations": 20,
+  "budget_usd": 5.0,
+  "wall_clock_min": 180,
+  "task": "Implement the feature described in the plan document listed under context_files.\n\nAcceptance criteria:\n- Every gate passes, including the new tests you write.\n- The implementation follows the existing patterns in this repository. Read a neighbouring\n  module first and match its structure, naming, and error handling.\n- New behaviour is covered by tests that would fail without your change. A test that passes\n  against the unmodified code proves nothing.\n- If the plan is ambiguous or contradicts the code, stop and report the contradiction\n  instead of guessing.",
+  "context_files": [
+    "CHANGE-ME-plan.md"
+  ],
+  "gates": [
+    {
+      "name": "build",
+      "cmd": "CHANGE-ME-build-command",
+      "timeout_sec": 1200
+    },
+    {
+      "name": "tests",
+      "cmd": "CHANGE-ME-test-command",
+      "timeout_sec": 1800
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 2
+  },
+  "stall": {
+    "window": 4,
+    "similarity": 0.97
+  },
+  "escalate": [],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "feat:"
+  }
+}

@@ -1,0 +1,862 @@
+#!/usr/bin/env python3
+"""loom — build and run verified agent loops.
+
+An agent loop is a cheap model, a task, and a stopping rule. The cheap model is
+the easy part. Almost every loop that burns a budget without producing anything
+fails on the stopping rule: it has no way to tell "done" from "still going", so
+it runs until the iteration cap and the last iteration is no better than the
+third.
+
+`~/.claude/tools/claude-loop/agent_loop.sh` is the current runner on this
+machine. It handles engines, budgets and usage telemetry well, and loom reuses
+its invocation shapes verbatim. What it does not have — by design, it is a
+faithful port of upstream — is any notion of *done*: it feeds the same prompt
+every iteration until a cap is hit.
+
+loom adds the three things that make a loop safe to leave alone:
+
+  1. **Gates.** Shell commands whose exit status defines success. A loop with no
+     gate is a random text generator with a budget, and `loom lint` refuses to
+     call such a spec valid.
+  2. **Feedback.** The next prompt carries the *actual failure output* of the
+     gates, trimmed. This is the single highest-leverage thing you can do for a
+     weak model: it turns "write correct code" into "make this specific error go
+     away", which is a much smaller ask.
+  3. **An escalation ladder.** Cheap model first. After N consecutive failed
+     iterations, the same task with the same gates goes to a stronger model. The
+     expensive model is a fallback, not the default, and it inherits all the
+     evidence the cheap one produced.
+
+Plus the boring durability: a JSONL journal, budget and wall-clock caps, stall
+detection, and a terminal-state note written to the mesh memory so the next
+session starts knowing what happened.
+
+Commands
+    loom new <template> --name N [--workdir DIR]   scaffold a spec
+    loom templates                                 list templates
+    loom lint <spec.json>                          validate; refuses bad loops
+    loom run <spec.json> [--dry-run] [--max N]     run it
+    loom status [spec-or-run]                      last run summary
+    loom journal <run-id> [-n 20]                  iteration-by-iteration record
+    loom gates <spec.json>                         run the gates once, no model
+
+Specs are JSON, not YAML: every node in this fleet has python3 and not all of
+them have PyYAML.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LOOM_HOME = Path(os.environ.get("LOOM_HOME", Path.home() / ".local/state/loom"))
+RUNS = LOOM_HOME / "runs"
+TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+
+# --------------------------------------------------------------- spec model
+
+REQUIRED = ("name", "task", "workdir")
+
+DEFAULTS = {
+    "engine": "claude",
+    "model": "",
+    "provider": "",
+    "max_iterations": 10,
+    "budget_usd": 2.0,
+    "wall_clock_min": 90,
+    "gates": [],
+    "context_files": [],
+    "done_when": {"gates_pass": True, "stable_iterations": 1},
+    "stall": {"window": 3, "similarity": 0.98},
+    "escalate": [],
+    "commit": {"enabled": False, "paths": [], "message_prefix": "loop:"},
+    "engine_args": "",
+    "remember": True,
+    # Unattended means "the engine may apply edits without asking". A loop is by
+    # definition unattended, so leaving this false makes the run block forever on
+    # the first permission prompt with no visible error — the failure looks like
+    # a hung model. It defaults to false anyway because auto-approving tool calls
+    # is a real risk and must be a deliberate, visible choice in the spec.
+    "unattended": False,
+}
+
+# Per-engine flags that (a) enable editing at all and (b) stop the engine asking.
+# opencode's `default_agent` in ~/.config/opencode/opencode.json is `plan`, which
+# is READ-ONLY: without `--agent build` a loop calls the model successfully every
+# iteration, changes nothing, and fails the same gate until the cap. That is the
+# most confusing possible failure and it costs a full budget to discover.
+UNATTENDED_ARGS = {
+    "opencode": "--agent build --auto",
+    "claude": "--permission-mode acceptEdits",
+    "hermes": "",
+}
+
+
+def load_spec(path: str | Path) -> dict:
+    p = Path(path)
+    spec = json.loads(p.read_text())
+    merged = dict(DEFAULTS)
+    merged.update(spec)
+    merged["_path"] = str(p.resolve())
+    return merged
+
+
+def lint(spec: dict) -> tuple[list[str], list[str]]:
+    """Returns (errors, warnings). Errors block `run`."""
+    errs: list[str] = []
+    warns: list[str] = []
+
+    for k in REQUIRED:
+        if not spec.get(k):
+            errs.append(f"missing required field: {k}")
+
+    wd = Path(str(spec.get("workdir", ""))).expanduser()
+    if spec.get("workdir") and not wd.is_dir():
+        errs.append(f"workdir does not exist: {wd}")
+
+    gates = spec.get("gates") or []
+    if not gates:
+        # This is the whole point of the tool. A loop that cannot check its own
+        # work cannot terminate on success, only on exhaustion.
+        errs.append(
+            "no gates defined — a loop with no verification cannot tell success "
+            "from exhaustion. Add at least one gate, even a weak one "
+            '(e.g. {"name": "compiles", "cmd": "cargo check"}).'
+        )
+    for i, g in enumerate(gates):
+        if not g.get("cmd"):
+            errs.append(f"gate[{i}] has no cmd")
+        if not g.get("name"):
+            warns.append(f"gate[{i}] has no name; it will be reported by index")
+        cmd = (g.get("cmd") or "").strip()
+        if cmd.endswith("|| true") or cmd.startswith("true"):
+            errs.append(
+                f"gate '{g.get('name', i)}' can never fail ({cmd!r}). A gate that "
+                "always passes makes the loop terminate on iteration 1 with "
+                "nothing verified."
+            )
+
+    task = str(spec.get("task", ""))
+    if len(task) < 40:
+        warns.append(
+            "task is very short. Weak models need the acceptance criteria spelled "
+            "out; the gates enforce them but the prompt should state them."
+        )
+    if spec.get("budget_usd", 0) <= 0 and spec.get("engine") in ("claude",):
+        warns.append("budget_usd is 0 on a metered engine — the loop is bounded "
+                     "only by max_iterations and wall clock.")
+    if spec.get("max_iterations", 0) > 40:
+        warns.append("max_iterations > 40 rarely helps; loops that have not "
+                     "converged by then usually need a different task, not more turns.")
+
+    if not spec.get("unattended") and spec.get("engine") != "dry":
+        warns.append(
+            f"unattended is false — {spec.get('engine')} will ask before editing and the "
+            "loop will block with no visible error (it looks like a hung model). "
+            'Set "unattended": true once you have read what the engine is allowed to do, '
+            "or run with --dry-run to inspect the prompts first."
+        )
+    if spec.get("unattended") and spec.get("engine") == "opencode":
+        # Worth stating even when correct: it is the difference between a loop
+        # that works and one that spins.
+        warns.append("opencode will run as `--agent build --auto` (edits applied "
+                     "without prompting).")
+
+    for step in spec.get("escalate") or []:
+        if "after_failures" not in step:
+            errs.append("escalate step missing 'after_failures'")
+        if not step.get("engine") and not step.get("model"):
+            errs.append("escalate step changes nothing (no engine and no model)")
+
+    cm = spec.get("commit") or {}
+    if cm.get("enabled") and not cm.get("paths"):
+        # Learned the expensive way in the aion repo: a blanket `git add -A` in a
+        # tree where another agent leaves untracked WIP swept a credential-leaking
+        # file into a pushed commit, twice in one session.
+        errs.append(
+            "commit.enabled with no commit.paths — this would stage everything in "
+            "the tree, including any other agent's untracked work in progress. "
+            "List explicit paths."
+        )
+    return errs, warns
+
+
+# ------------------------------------------------------------------- gates
+
+
+class GateResult:
+    def __init__(self, name: str, cmd: str, rc: int, out: str, secs: float):
+        self.name = name
+        self.cmd = cmd
+        self.rc = rc
+        self.out = out
+        self.secs = secs
+
+    @property
+    def passed(self) -> bool:
+        return self.rc == 0
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "cmd": self.cmd, "rc": self.rc,
+                "passed": self.passed, "secs": round(self.secs, 1),
+                "tail": tail(self.out, 40)}
+
+
+def tail(text: str, lines: int) -> str:
+    ls = (text or "").rstrip().splitlines()
+    return "\n".join(ls[-lines:])
+
+
+def run_gates(spec: dict, log) -> list[GateResult]:
+    """Run each gate as a shell command in the workdir.
+
+    TRUST BOUNDARY — read before changing this. Gates run through the shell
+    (`shell=True`) on purpose: a gate is a shell command written by the spec
+    author, and pipelines, `&&`, and globs are the point ("cargo test && ruff
+    check ."). That makes a loom spec exactly as privileged as a Makefile or a
+    git hook: it executes arbitrary code as you.
+
+    The consequence is a rule, not a mitigation: **never run `loom run` on a
+    spec you did not write or review.** In particular do not let an agent fetch
+    a spec from a URL, a ticket body, an issue comment, or a shared artifact and
+    hand it to loom — that path turns a text channel into remote code execution.
+    Specs belong in the repo, next to the code they verify, under review.
+    If a spec ever needs to come from an untrusted source, the fix is not to
+    escape the string, it is to stop using a shell and accept an argv list."""
+    wd = str(Path(str(spec["workdir"])).expanduser())
+    results = []
+    for i, g in enumerate(spec.get("gates") or []):
+        name = g.get("name") or f"gate{i}"
+        cmd = g["cmd"]
+        to = int(g.get("timeout_sec") or 900)
+        t0 = time.time()
+        log(f"  gate {name}: {cmd}")
+        try:
+            p = subprocess.run(cmd, shell=True, cwd=wd, capture_output=True,
+                               text=True, timeout=to)
+            out = (p.stdout or "") + (p.stderr or "")
+            rc = p.returncode
+        except subprocess.TimeoutExpired as e:
+            out = f"gate timed out after {to}s\n" + (e.stdout or "" if isinstance(e.stdout, str) else "")
+            rc = 124
+        r = GateResult(name, cmd, rc, out, time.time() - t0)
+        log(f"    -> {'PASS' if r.passed else f'FAIL rc={rc}'} in {r.secs:.1f}s")
+        results.append(r)
+        if not r.passed and g.get("blocking", True):
+            # Stop at the first blocking failure: running the slow integration
+            # suite when the build is broken tells the model nothing new and
+            # costs minutes per iteration.
+            log("    (blocking gate failed — skipping remaining gates this iteration)")
+            break
+    return results
+
+
+# ----------------------------------------------------------------- engines
+
+
+class EngineResult:
+    def __init__(self, text: str, cost: float = 0.0, out_tokens: int = 0, rc: int = 0):
+        self.text = text
+        self.cost = cost
+        self.out_tokens = out_tokens
+        self.rc = rc
+
+
+# Sentinel return code for "the engine itself failed", distinct from "the model
+# ran and produced a bad answer". The first is a configuration problem that more
+# iterations cannot fix; the second is what the loop exists to grind on.
+ENGINE_ERROR = 3
+
+
+def _which(binary: str) -> bool:
+    return shutil.which(binary) is not None
+
+
+def call_engine(engine: str, model: str, provider: str, prompt: str,
+                extra_args: str, workdir: str, log) -> EngineResult:
+    """Invocation shapes are deliberately identical to agent_loop.sh — those were
+    established by running each engine and reading what it actually emits, and
+    diverging here would silently break usage accounting."""
+    env = dict(os.environ)
+    args_extra = shlex.split(extra_args) if extra_args else []
+
+    if engine == "dry":
+        return EngineResult("(dry run: no model called)", 0.0, 0, 0)
+
+    if engine == "claude":
+        if not _which("claude"):
+            return EngineResult("claude CLI not found on PATH", rc=127)
+        cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
+        if model:
+            cmd += ["--model", model]
+        cmd += args_extra
+        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
+                           cwd=workdir, env=env)
+        cost = 0.0
+        toks = 0
+        texts = []
+        for line in (p.stdout or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("type") == "result":
+                cost = float(ev.get("total_cost_usd") or 0)
+                mu = ev.get("modelUsage") or {}
+                toks = sum(int(v.get("outputTokens") or 0) for v in mu.values())
+            txt = ev.get("result") or ""
+            if txt:
+                texts.append(txt)
+        return EngineResult("\n".join(texts) or (p.stdout or ""), cost, toks, p.returncode)
+
+    if engine == "opencode":
+        if not _which("opencode"):
+            return EngineResult("opencode CLI not found on PATH", rc=127)
+        cmd = ["opencode", "run", "--format", "json"]
+        if model:
+            cmd += ["-m", model]
+        cmd += args_extra + [prompt]
+        # Each concurrent opencode run needs its own XDG_DATA_HOME or they
+        # deadlock on one SQLite file ("database is locked"). XDG_CONFIG_HOME
+        # must stay shared so providers and keys still resolve.
+        env["XDG_DATA_HOME"] = str(LOOM_HOME / "opencode-data" / str(os.getpid()))
+        Path(env["XDG_DATA_HOME"]).mkdir(parents=True, exist_ok=True)
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=workdir, env=env)
+        cost = 0.0
+        toks = 0
+        texts = []
+        errors = []
+        for line in (p.stdout or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("type") == "step_finish":
+                part = ev.get("part") or {}
+                cost += float(part.get("cost") or 0)
+                toks += int(((part.get("tokens") or {}).get("output")) or 0)
+            if ev.get("type") == "text":
+                texts.append(((ev.get("part") or {}).get("text")) or "")
+            if ev.get("type") == "error":
+                err = ev.get("error") or {}
+                errors.append(f"{err.get('name', 'error')}: "
+                              f"{(err.get('data') or {}).get('message', '')}")
+        # opencode reports a failed turn as an `error` EVENT and still exits 0.
+        # Naming a model that is not declared in ~/.config/opencode/opencode.json
+        # produces exactly this — every iteration "succeeds" in ~1.5s having done
+        # nothing, and a benchmark run burned four iterations per tier before the
+        # timing gave it away. Surface it as a hard engine failure instead.
+        if errors and not texts:
+            return EngineResult("opencode error: " + "; ".join(errors[:3]), cost, toks, ENGINE_ERROR)
+        return EngineResult("\n".join(texts) or (p.stdout or ""), cost, toks, p.returncode)
+
+    if engine == "hermes":
+        if not _which("hermes"):
+            return EngineResult("hermes CLI not found on PATH", rc=127)
+        usage = LOOM_HOME / "hermes_usage.json"
+        usage.parent.mkdir(parents=True, exist_ok=True)
+        usage.unlink(missing_ok=True)
+        cmd = ["hermes", "-z", prompt, "--usage-file", str(usage)]
+        if model:
+            cmd += ["-m", model]
+        if provider:
+            cmd += ["--provider", provider]
+        cmd += args_extra
+        # hermes exits non-zero on a failed turn but still writes the report, so
+        # the return code alone is not a verdict.
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=workdir, env=env)
+        cost, toks = 0.0, 0
+        if usage.exists():
+            try:
+                u = json.loads(usage.read_text())
+                cost = float(u.get("estimated_cost_usd") or 0)
+                toks = int(u.get("output_tokens") or 0)
+            except Exception:
+                pass
+        return EngineResult(p.stdout or p.stderr or "", cost, toks, p.returncode)
+
+    return EngineResult(f"unknown engine: {engine}", rc=2)
+
+
+# ------------------------------------------------------------------ prompt
+
+
+def build_prompt(spec: dict, iteration: int, gate_results: list[GateResult],
+                 last_summary: str) -> str:
+    """The prompt a weak model can actually act on.
+
+    Order matters. The failing gate output goes near the top, because it is the
+    concrete, checkable thing; the general task description goes below it as
+    context. A model given "here is the task, also some errors" will rewrite the
+    architecture. A model given "make this error go away, here is why it
+    matters" will fix the error."""
+    parts = []
+    parts.append(f"# Iteration {iteration}")
+    parts.append("")
+
+    failing = [g for g in gate_results if not g.passed]
+    if failing:
+        parts.append("## What is currently broken")
+        parts.append("")
+        parts.append("These commands must exit 0. Right now they do not. "
+                     "Fix the cause, do not modify the commands or weaken the checks.")
+        parts.append("")
+        for g in failing:
+            parts.append(f"### gate `{g.name}` — exit {g.rc}")
+            parts.append("```")
+            parts.append(f"$ {g.cmd}")
+            parts.append(tail(g.out, 60))
+            parts.append("```")
+            parts.append("")
+    elif iteration > 1:
+        parts.append("## Status")
+        parts.append("")
+        parts.append("All gates pass. If the task below is complete, say so "
+                     "explicitly and change nothing. Do not refactor for its own sake.")
+        parts.append("")
+
+    parts.append("## Task")
+    parts.append("")
+    parts.append(str(spec["task"]).strip())
+    parts.append("")
+
+    passing = [g for g in gate_results if g.passed]
+    if passing:
+        parts.append("## Already passing — do not break these")
+        parts.append("")
+        for g in passing:
+            parts.append(f"- `{g.name}`: `{g.cmd}`")
+        parts.append("")
+
+    ctx = spec.get("context_files") or []
+    if ctx:
+        parts.append("## Read these before editing")
+        parts.append("")
+        for c in ctx:
+            parts.append(f"- {c}")
+        parts.append("")
+
+    if last_summary:
+        parts.append("## What the previous iteration reported")
+        parts.append("")
+        parts.append(tail(last_summary, 25))
+        parts.append("")
+
+    parts.append("## Rules")
+    parts.append("")
+    # Measured, not assumed. qwen2.5:7b given "edit status.txt" in a harness whose
+    # cwd is already the project root writes to `/path/to/status.txt` and reports
+    # success; the edit lands nowhere and the gate fails identically every
+    # iteration. Adding this one line made the same model, same task, same harness
+    # succeed on the first turn. Small models ground paths badly and this is the
+    # cheapest fix available.
+    parts.append(f"- Your working directory is already `{spec['workdir']}`. Use RELATIVE "
+                 "paths only. Never invent an absolute path like `/path/to/file`.")
+    parts.append("- Make the smallest change that moves a failing gate to passing.")
+    parts.append("- Do not disable, skip, or relax a test to make it pass.")
+    parts.append("- Do not add new dependencies unless the task says to.")
+    parts.append("- If you cannot fix it, say exactly what is blocking you and stop. "
+                 "A clear blocked report is worth more than a speculative edit.")
+    return "\n".join(parts)
+
+
+# -------------------------------------------------------------- stall check
+
+
+def novelty(prev: str, cur: str) -> float:
+    """1.0 = completely new output, 0.0 = identical. Cheap trailing-window diff,
+    the same signal aion's factory loop uses to catch a spinning Ralph loop."""
+    if not prev:
+        return 1.0
+    a, b = tail(prev, 60), tail(cur, 60)
+    return 1.0 - difflib.SequenceMatcher(None, a, b).ratio()
+
+
+# --------------------------------------------------------------------- run
+
+
+def remember(kind: str, title: str, body: str) -> None:
+    """Best-effort note into the mesh memory. Never fatal — a loop must not fail
+    because the memory daemon is down."""
+    # randomesh lives at ~/code/randomesh on some nodes and ~/dev/randomesh on
+    # others; meshd.sh resolves it the same way. Hardcoding one path makes the
+    # memory write silently no-op on half the fleet.
+    for base in ("code/randomesh", "dev/randomesh"):
+        memctl = Path.home() / base / "tools/memd/memctl"
+        if memctl.exists():
+            break
+    else:
+        return
+    try:
+        subprocess.run([str(memctl), "remember", kind, title, body],
+                       capture_output=True, timeout=20)
+    except Exception:
+        pass
+
+
+def do_run(spec: dict, dry: bool = False, max_override: int | None = None) -> int:
+    errs, warns = lint(spec)
+    for w in warns:
+        print(f"[loom] warning: {w}", file=sys.stderr)
+    if errs:
+        for e in errs:
+            print(f"[loom] error: {e}", file=sys.stderr)
+        print("[loom] refusing to run an unverifiable loop. Fix the spec or run "
+              "`loom gates <spec>` to test the gates alone.", file=sys.stderr)
+        return 2
+
+    run_id = f"{spec['name']}-{time.strftime('%Y%m%d-%H%M%S')}"
+    rundir = RUNS / run_id
+    rundir.mkdir(parents=True, exist_ok=True)
+    journal = (rundir / "journal.jsonl").open("a")
+    logfile = (rundir / "loom.log").open("a")
+
+    def log(msg: str):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        print(line, flush=True)
+        logfile.write(line + "\n")
+        logfile.flush()
+
+    def jrec(obj: dict):
+        journal.write(json.dumps(obj) + "\n")
+        journal.flush()
+
+    workdir = str(Path(str(spec["workdir"])).expanduser())
+    engine = spec["engine"]
+    model = spec.get("model") or ""
+    provider = spec.get("provider") or ""
+    max_iter = max_override or int(spec["max_iterations"])
+    budget = float(spec["budget_usd"])
+    deadline = time.time() + float(spec["wall_clock_min"]) * 60
+
+    log(f"run {run_id}")
+    log(f"  workdir={workdir} engine={engine} model={model or '(default)'}")
+    log(f"  caps: {max_iter} iterations, ${budget:.2f}, {spec['wall_clock_min']} min")
+    log(f"  gates: {', '.join(g.get('name', '?') for g in spec['gates'])}")
+
+    spent = 0.0
+    consecutive_failures = 0
+    engine_errors = 0
+    stable = 0
+    prev_text = ""
+    last_summary = ""
+    stop_reason = "max_iterations"
+    escalations_done: set[int] = set()
+
+    # Gate the starting state. A loop that begins with everything already
+    # passing should say so and exit, not spend a turn discovering it.
+    log("iteration 0: baseline gate check")
+    gates = run_gates(spec, log)
+    jrec({"iteration": 0, "phase": "baseline",
+          "gates": [g.as_dict() for g in gates], "at": time.time()})
+    if gates and all(g.passed for g in gates):
+        log("all gates already pass at baseline — nothing to do")
+        stop_reason = "already_green"
+        if spec.get("remember"):
+            remember("runbook", f"loom {spec['name']}: already green",
+                     f"Baseline gate check passed with no model call.\n"
+                     f"spec: {spec.get('_path')}\ngates: "
+                     + "; ".join(g.cmd for g in gates))
+        return 0
+
+    it = 0
+    while it < max_iter:
+        it += 1
+        if time.time() > deadline:
+            stop_reason = "wall_clock"
+            break
+        if budget > 0 and spent >= budget:
+            stop_reason = "budget"
+            break
+
+        # escalation ladder
+        for idx, step in enumerate(spec.get("escalate") or []):
+            if idx in escalations_done:
+                continue
+            if consecutive_failures >= int(step["after_failures"]):
+                engine = step.get("engine", engine)
+                model = step.get("model", model)
+                provider = step.get("provider", provider)
+                escalations_done.add(idx)
+                log(f"ESCALATING after {consecutive_failures} failed iterations "
+                    f"-> engine={engine} model={model or '(default)'}")
+                jrec({"iteration": it, "phase": "escalate", "engine": engine,
+                      "model": model, "at": time.time()})
+
+        prompt = build_prompt(spec, it, gates, last_summary)
+        (rundir / f"prompt-{it:03d}.md").write_text(prompt)
+
+        log(f"iteration {it}/{max_iter}: calling {engine}"
+            + (f" ({model})" if model else ""))
+        if dry:
+            log("  (dry-run) prompt written, no model called")
+            stop_reason = "dry_run"
+            break
+
+        t0 = time.time()
+        eargs = spec.get("engine_args", "")
+        if spec.get("unattended"):
+            auto = UNATTENDED_ARGS.get(engine, "")
+            if auto:
+                eargs = (auto + " " + eargs).strip()
+        res = call_engine(engine, model, provider, prompt, eargs, workdir, log)
+        spent += res.cost
+        log(f"  engine returned rc={res.rc} cost=${res.cost:.4f} "
+            f"tokens={res.out_tokens} in {time.time()-t0:.0f}s (spent ${spent:.4f})")
+        (rundir / f"output-{it:03d}.txt").write_text(res.text or "")
+        last_summary = res.text or ""
+
+        if res.rc == 127:
+            log(f"  engine binary missing — stopping. {res.text}")
+            stop_reason = "engine_missing"
+            break
+        if res.rc == ENGINE_ERROR:
+            # Not a bad answer — the engine could not run the turn at all. The
+            # overwhelmingly common cause is a model name the engine does not
+            # know. Retrying cannot fix configuration, so stop on the second one
+            # rather than burning the whole budget at 1.5s per no-op.
+            engine_errors += 1
+            log(f"  ENGINE ERROR ({engine_errors}): {res.text}")
+            if engine_errors >= 2:
+                log("  two consecutive engine errors — this is configuration, not the model.")
+                log(f"  check that '{model}' is declared in ~/.config/opencode/opencode.json")
+                stop_reason = "engine_error"
+                break
+            continue
+        engine_errors = 0
+
+        # Stall check before gates: if the model is emitting the same thing every
+        # turn, the gates will keep failing identically and every further turn is
+        # pure cost. This is the only hard local signal and it is never gated on
+        # a remote service.
+        nov = novelty(prev_text, res.text or "")
+        prev_text = res.text or ""
+        stall_win = int((spec.get("stall") or {}).get("window") or 0)
+        if stall_win and it >= stall_win and nov < (1.0 - float(spec["stall"].get("similarity", 0.98))):
+            log(f"  output novelty {nov:.3f} — the loop is repeating itself")
+            stop_reason = "stalled"
+            break
+
+        gates = run_gates(spec, log)
+        jrec({"iteration": it, "phase": "iterate", "engine": engine, "model": model,
+              "cost": res.cost, "spent": spent, "novelty": round(nov, 3),
+              "gates": [g.as_dict() for g in gates], "at": time.time()})
+
+        if gates and all(g.passed for g in gates):
+            stable += 1
+            consecutive_failures = 0
+            need = int((spec.get("done_when") or {}).get("stable_iterations") or 1)
+            log(f"  all gates pass ({stable}/{need} stable)")
+            if stable >= need:
+                stop_reason = "success"
+                break
+        else:
+            stable = 0
+            consecutive_failures += 1
+            failed = [g.name for g in gates if not g.passed]
+            log(f"  failing: {', '.join(failed)} (consecutive={consecutive_failures})")
+
+    ok = stop_reason == "success"
+    log(f"STOP: {stop_reason} after {it} iteration(s), ${spent:.4f} spent")
+
+    if ok and (spec.get("commit") or {}).get("enabled"):
+        commit(spec, run_id, log)
+
+    jrec({"phase": "final", "stop_reason": stop_reason, "iterations": it,
+          "spent_usd": round(spent, 4), "success": ok, "at": time.time()})
+    (rundir / "result.json").write_text(json.dumps(
+        {"run_id": run_id, "spec": spec.get("_path"), "stop_reason": stop_reason,
+         "iterations": it, "spent_usd": round(spent, 4), "success": ok}, indent=2))
+
+    if spec.get("remember"):
+        kind = "runbook" if ok else "trap"
+        failing_now = [g.name for g in gates if not g.passed]
+        body = (f"stop_reason={stop_reason} iterations={it} spent=${spent:.4f}\n"
+                f"spec: {spec.get('_path')}\nrun: {rundir}\n"
+                f"gates: " + "; ".join(str(g.get("cmd", "")) for g in (spec.get("gates") or []))
+                + (f"\nstill failing at stop: {', '.join(failing_now)}" if failing_now else ""))
+        remember(kind, f"loom {spec['name']}: {stop_reason}", body)
+
+    print(f"\nrun dir: {rundir}")
+    return 0 if ok else 1
+
+
+def commit(spec: dict, run_id: str, log) -> None:
+    """Stage only the declared paths. Never `git add -A` — see lint()."""
+    cm = spec["commit"]
+    wd = str(Path(str(spec["workdir"])).expanduser())
+    paths = cm.get("paths") or []
+    if not paths:
+        log("  commit skipped: no explicit paths")
+        return
+    subprocess.run(["git", "add", "--"] + paths, cwd=wd, capture_output=True)
+    st = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=wd,
+                        capture_output=True, text=True)
+    if not (st.stdout or "").strip():
+        log("  commit skipped: nothing staged")
+        return
+    msg = f"{cm.get('message_prefix', 'loop:')} {spec['name']} ({run_id})"
+    r = subprocess.run(["git", "commit", "-m", msg], cwd=wd, capture_output=True, text=True)
+    log("  committed" if r.returncode == 0 else f"  commit failed: {r.stderr.strip()[:200]}")
+
+
+# --------------------------------------------------------------- templates
+
+
+def list_templates() -> list[Path]:
+    if not TEMPLATE_DIR.is_dir():
+        return []
+    return sorted(TEMPLATE_DIR.glob("*.json"))
+
+
+def cmd_new(a) -> int:
+    src = TEMPLATE_DIR / f"{a.template}.json"
+    if not src.exists():
+        print(f"no such template: {a.template}", file=sys.stderr)
+        print("available: " + ", ".join(p.stem for p in list_templates()), file=sys.stderr)
+        return 2
+    spec = json.loads(src.read_text())
+    spec["name"] = a.name
+    if a.workdir:
+        spec["workdir"] = str(Path(a.workdir).expanduser().resolve())
+    if a.engine:
+        spec["engine"] = a.engine
+    if a.model:
+        spec["model"] = a.model
+    dest = Path(a.out or f"{a.name}.loom.json")
+    dest.write_text(json.dumps(spec, indent=2) + "\n")
+    print(f"wrote {dest}")
+    errs, warns = lint(load_spec(dest))
+    for w in warns:
+        print(f"  warning: {w}")
+    for e in errs:
+        print(f"  TODO: {e}")
+    if errs:
+        print("\nEdit the spec to resolve the TODOs above, then: "
+              f"loom lint {dest} && loom run {dest}")
+    return 0
+
+
+# -------------------------------------------------------------------- main
+
+
+def cmd_lint(a) -> int:
+    spec = load_spec(a.spec)
+    errs, warns = lint(spec)
+    for w in warns:
+        print(f"warning: {w}")
+    for e in errs:
+        print(f"error:   {e}")
+    if errs:
+        print(f"\n{len(errs)} error(s) — this loop would not be able to verify itself.")
+        return 1
+    print(f"ok: {spec['name']} — {len(spec['gates'])} gate(s), "
+          f"{spec['max_iterations']} iterations max, ${spec['budget_usd']:.2f} budget")
+    return 0
+
+
+def cmd_gates(a) -> int:
+    spec = load_spec(a.spec)
+    res = run_gates(spec, lambda m: print(m))
+    bad = [g for g in res if not g.passed]
+    print(f"\n{len(res) - len(bad)}/{len(res)} gate(s) pass")
+    if bad:
+        for g in bad:
+            print(f"\n--- {g.name} (rc={g.rc}) ---")
+            print(tail(g.out, 30))
+    return 0 if not bad else 1
+
+
+def cmd_status(a) -> int:
+    if not RUNS.is_dir():
+        print("no runs yet")
+        return 0
+    rows = []
+    for d in sorted(RUNS.iterdir(), reverse=True)[: a.n]:
+        rf = d / "result.json"
+        if rf.exists():
+            r = json.loads(rf.read_text())
+            rows.append((d.name, r.get("stop_reason", "?"), r.get("iterations", "?"),
+                         f"${r.get('spent_usd', 0):.3f}"))
+        else:
+            rows.append((d.name, "incomplete", "?", "?"))
+    print(f"{'RUN':<44}{'STOP':<16}{'ITERS':>6}{'SPENT':>10}")
+    for r in rows:
+        print(f"{r[0]:<44}{r[1]:<16}{str(r[2]):>6}{r[3]:>10}")
+    return 0
+
+
+def cmd_journal(a) -> int:
+    d = RUNS / a.run_id
+    jf = d / "journal.jsonl"
+    if not jf.exists():
+        print(f"no journal for {a.run_id}", file=sys.stderr)
+        return 2
+    for line in jf.read_text().splitlines()[-a.n:]:
+        ev = json.loads(line)
+        if ev.get("phase") == "final":
+            print(f"FINAL  stop={ev['stop_reason']} iters={ev['iterations']} "
+                  f"spent=${ev['spent_usd']}")
+            continue
+        gs = ev.get("gates") or []
+        summary = " ".join(("+" if g["passed"] else "-") + g["name"] for g in gs)
+        print(f"it{ev.get('iteration', '?'):>3} {ev.get('phase', ''):<9} "
+              f"cost=${ev.get('cost', 0):<8.4f} nov={ev.get('novelty', '-'):<6} {summary}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="loom", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    n = sub.add_parser("new", help="scaffold a spec from a template")
+    n.add_argument("template")
+    n.add_argument("--name", required=True)
+    n.add_argument("--workdir")
+    n.add_argument("--engine")
+    n.add_argument("--model")
+    n.add_argument("--out")
+    n.set_defaults(fn=cmd_new)
+
+    t = sub.add_parser("templates", help="list templates")
+    t.set_defaults(fn=lambda a: (print("\n".join(
+        f"  {p.stem:<22} {json.loads(p.read_text()).get('_description', '')}"
+        for p in list_templates())) or 0))
+
+    l = sub.add_parser("lint", help="validate a spec")
+    l.add_argument("spec")
+    l.set_defaults(fn=cmd_lint)
+
+    r = sub.add_parser("run", help="run a loop")
+    r.add_argument("spec")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--max", type=int, dest="max_iter")
+    r.set_defaults(fn=lambda a: do_run(load_spec(a.spec), a.dry_run, a.max_iter))
+
+    g = sub.add_parser("gates", help="run the gates once, without a model")
+    g.add_argument("spec")
+    g.set_defaults(fn=cmd_gates)
+
+    s = sub.add_parser("status", help="recent runs")
+    s.add_argument("-n", type=int, default=15)
+    s.set_defaults(fn=cmd_status)
+
+    j = sub.add_parser("journal", help="iteration record for a run")
+    j.add_argument("run_id")
+    j.add_argument("-n", type=int, default=30)
+    j.set_defaults(fn=cmd_journal)
+
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

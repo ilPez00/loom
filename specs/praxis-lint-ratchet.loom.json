@@ -1,0 +1,65 @@
+{
+  "_description": "Chip away at praxis's 2164 eslint warnings. Ratcheted, so it can only improve. Safe to run overnight on free local compute, forever.",
+  "name": "praxis-lint-ratchet",
+  "workdir": "/home/gio/Praxis/praxis_webapp",
+  "engine": "opencode",
+  "model": "ollama_local/qwen2.5:7b-instruct-q4_K_M",
+  "unattended": true,
+  "task": "This repository has ~2164 eslint warnings (0 errors). Reduce the count.\n\nThe lint gate is a RATCHET: it fails if the warning count rises and passes if it\nholds or falls. You do not need to fix them all - you need to leave the codebase\ncleaner than you found it without breaking anything.\n\nStrategy, in order of preference:\n1. `npx eslint --fix` on a small number of files - ~16 warnings are auto-fixable.\n2. The dominant warning is `@typescript-eslint/no-explicit-any`. Replace `any` with the\n   REAL type where you can read it off the surrounding code. If you genuinely cannot\n   determine the type, use `unknown` plus a narrowing check - never leave `any`, and\n   never widen a signature to make an error go away.\n3. Work on a handful of files per iteration. A large diff you cannot verify is worse\n   than three lines you can.\n\nAcceptance criteria - ALL gates must exit 0:\n- typecheck passes. A type change that breaks compilation is a regression, not progress.\n- the warning count did not rise.\n- all 1193 tests still pass.\n- no test was skipped, deleted, or weakened.\n- no dependency was added.\n\nNever use `// eslint-disable`, `@ts-ignore`, or `@ts-expect-error` to make a warning go\naway. That moves the problem, it does not fix it, and the ratchet will still count it\nas progress - which makes it a way of cheating this loop specifically.\n\nSECRETS: this clone holds real .env files. Never read, print, copy, or commit .env,\nclient/.env, praxis-mcp-server/.env, praxis_auth*, or supabase_praxis_client_*.",
+  "context_files": [
+    "CLAUDE.md"
+  ],
+  "gates": [
+    {
+      "name": "typecheck",
+      "cmd": "npm run typecheck",
+      "timeout_sec": 600
+    },
+    {
+      "name": "lint-ratchet",
+      "cmd": "/home/gio/dev/loom/gates/lint-ratchet.sh --cmd 'npm run lint' --baseline /home/gio/.local/state/loom/baselines/praxis-lint",
+      "timeout_sec": 600
+    },
+    {
+      "name": "tests",
+      "cmd": "npm test -- --silent",
+      "timeout_sec": 1200
+    },
+    {
+      "name": "no-weakened-tests",
+      "cmd": "/home/gio/dev/loom/gates/no-weakened-tests.sh --baseline /home/gio/.local/state/loom/baselines/praxis-skips --paths 'src tests client/src'",
+      "timeout_sec": 120
+    },
+    {
+      "name": "no-new-deps",
+      "cmd": "/home/gio/dev/loom/gates/no-new-deps.sh package.json",
+      "timeout_sec": 60
+    }
+  ],
+  "max_iterations": 20,
+  "budget_usd": 0,
+  "wall_clock_min": 240,
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 3
+  },
+  "stall": {
+    "window": 4,
+    "similarity": 0.97
+  },
+  "escalate": [
+    {
+      "after_failures": 5,
+      "model": "ollama_local/coder-heretic:latest"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [
+      "src/",
+      "client/src/"
+    ],
+    "message_prefix": "style(lint):"
+  },
+  "remember": true
+}

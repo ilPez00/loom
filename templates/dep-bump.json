@@ -1,0 +1,40 @@
+{
+  "_description": "Upgrade a dependency and keep the suite green.",
+  "engine": "opencode",
+  "workdir": "CHANGE-ME",
+  "max_iterations": 12,
+  "budget_usd": 2.0,
+  "wall_clock_min": 120,
+  "task": "Upgrade CHANGE-ME-dependency to CHANGE-ME-version and adapt the codebase to it.\n\nAcceptance criteria:\n- The lockfile is updated and every gate passes.\n- Deprecation warnings introduced by the new version are resolved, not suppressed.\n- No other dependency is upgraded as a side effect. If one must move, say why.\n- If the upgrade requires a breaking API change in this repo's own public interface,\n  stop and report it rather than changing the interface silently.",
+  "gates": [
+    {
+      "name": "build",
+      "cmd": "CHANGE-ME-build-command",
+      "timeout_sec": 1800
+    },
+    {
+      "name": "tests",
+      "cmd": "CHANGE-ME-test-command",
+      "timeout_sec": 1800
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "engine": "claude"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "chore(deps):"
+  }
+}

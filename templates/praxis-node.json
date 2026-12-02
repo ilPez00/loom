@@ -1,0 +1,54 @@
+{
+  "_description": "praxis_webapp (Express+TS / React): typecheck + lint + jest as gates.",
+  "engine": "opencode",
+  "workdir": "/home/gio/Praxis/praxis_webapp",
+  "max_iterations": 12,
+  "budget_usd": 3.0,
+  "wall_clock_min": 150,
+  "task": "CHANGE-ME: state the task.\n\nRepository facts you must respect:\n- This clone holds the REAL secrets (.env, client/.env, praxis-mcp-server/.env). Never print,\n  copy, commit, or include their contents in any output. Never `git add` a dotenv file.\n- Another session may be working in this clone concurrently. Re-check `git status` immediately\n  before any destructive step; do not rely on a check from earlier in the run.\n- Stripe integration is live. Do not exercise payment paths against real keys; use the test\n  fixtures.\n- `npm run build` needs NODE_OPTIONS max-old-space-size (already set in the script). Use the\n  npm scripts, not bare tsc.\n\nAcceptance criteria: every gate exits 0, no test skipped, no secret touched.",
+  "context_files": [
+    "CLAUDE.md",
+    "AGENTS.md",
+    "docs/DOCS_MASTER.md"
+  ],
+  "gates": [
+    {
+      "name": "typecheck",
+      "cmd": "npm run typecheck",
+      "timeout_sec": 1200
+    },
+    {
+      "name": "lint",
+      "cmd": "npm run lint",
+      "timeout_sec": 900
+    },
+    {
+      "name": "tests",
+      "cmd": "npm test -- --silent",
+      "timeout_sec": 1800
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 4,
+      "engine": "claude",
+      "model": "claude-sonnet-5"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [
+      "src/",
+      "client/src/"
+    ],
+    "message_prefix": "fix:"
+  }
+}

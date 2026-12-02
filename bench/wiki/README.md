@@ -1,0 +1,2 @@
+- Create a project wiki to document the system, processes, and architecture.
+- Add an initial page explaining the purpose of the `div` operation and its implementation in the codebase.

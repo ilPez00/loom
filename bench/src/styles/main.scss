@@ -1,0 +1,10 @@
+
+
+## Dark Mode Toggle Implementation
+
+To set up a dark mode feature, we'll need to implement some changes in our frontend. Below are the steps necessary:
+
+- Add a new stylesheet file specifically for the dark theme: `src/styles/dark-theme.css`
+- Modify the existing main stylesheet file (`src/styles/main.scss`) to include paths to both theme files.
+- Adjust inline styles and class names according to design preferences (e.g., changing border colors from light to dark);
+this includes all global style changes in all HTML elements. The updated CSS should be a separate block within `main.css` for clarity and maintainability.

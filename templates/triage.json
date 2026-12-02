@@ -1,0 +1,46 @@
+{
+  "_description": "Investigate a failure and produce an evidence-backed report. No code changes.",
+  "engine": "opencode",
+  "workdir": "CHANGE-ME",
+  "max_iterations": 8,
+  "budget_usd": 1.0,
+  "wall_clock_min": 45,
+  "task": "Investigate the problem described below and write your findings to REPORT.md in the repo root.\n\nPROBLEM: CHANGE-ME describe the symptom, when it started, and how to reproduce it.\n\nREPORT.md must contain, in this order:\n1. `## Symptom` \u2014 what is observed, quoted exactly from a log or test output.\n2. `## Reproduction` \u2014 the exact command that shows it, and its output.\n3. `## Root cause` \u2014 the specific file:line and why it produces the symptom.\n4. `## Evidence` \u2014 the commands you ran and what they returned. Not reasoning: output.\n5. `## Fix options` \u2014 at least two, with the trade-off between them.\n6. `## Confidence` \u2014 high/medium/low, and what would raise it.\n\nDo NOT change any code. This loop only produces a report. If you cannot find the root cause,\nwrite the report anyway with `## Root cause: NOT FOUND` and list precisely what you ruled out.\nA report that honestly says 'not found, here is what it is not' is a success; a confident\nwrong answer is a failure.",
+  "gates": [
+    {
+      "name": "report-exists",
+      "cmd": "test -f REPORT.md"
+    },
+    {
+      "name": "report-has-sections",
+      "cmd": "grep -q '## Symptom' REPORT.md && grep -q '## Reproduction' REPORT.md && grep -q '## Root cause' REPORT.md && grep -q '## Evidence' REPORT.md && grep -q '## Confidence' REPORT.md"
+    },
+    {
+      "name": "report-has-evidence",
+      "cmd": "test \"$(wc -l < REPORT.md)\" -ge 25"
+    },
+    {
+      "name": "no-code-changed",
+      "cmd": "test -z \"$(git diff --name-only -- . ':(exclude)REPORT.md')\""
+    }
+  ],
+  "done_when": {
+    "gates_pass": true,
+    "stable_iterations": 1
+  },
+  "stall": {
+    "window": 3,
+    "similarity": 0.98
+  },
+  "escalate": [
+    {
+      "after_failures": 3,
+      "engine": "claude"
+    }
+  ],
+  "commit": {
+    "enabled": false,
+    "paths": [],
+    "message_prefix": "docs:"
+  }
+}
